@@ -3,9 +3,10 @@ package ui
 import (
 	"math"
 	"math/bits"
-	"runtime"
 	"slices"
 	"strings"
+
+	"github.com/egoist/mygo/internal/platform"
 )
 
 // A List builds only the rows in view, and keeps its place by a row, its
@@ -81,8 +82,9 @@ type ListState struct {
 	// Down on Linux and Windows: *Selected is the chosen row, -1 for none,
 	// which shows in the accent color while the list has the focus (or a
 	// menu or popover opened from it does) and in gray otherwise
-	// (KeepAccent). The list's Changed reports a new
-	// choice, and its Submitted a double click or Enter. With a Key, the
+	// (KeepAccent). The list's Changed reports a new choice, and its
+	// Submitted a double click or Enter, which a button in a row holding
+	// the focus takes for itself. With a Key, the
 	// choice follows its item as rows come and go, and becomes -1 when the
 	// item is no longer among the rows: the list writes that as it builds,
 	// so what the app builds after the list in the same pass reads -1. An
@@ -113,7 +115,8 @@ type ListState struct {
 	// show there in the theme's SurfacePressed, a gray, with the text's own
 	// color, as AppKit's tables do, so that of two lists the one the keys
 	// move stands out. Set it for a list whose keys another control takes,
-	// as the results under a launcher's search field.
+	// as the results under a launcher's search field. A list with a
+	// ChosenColor keeps it with or without the focus.
 	KeepAccent bool
 	// Label returns the text of row i: typing the first letters of a
 	// row's text while the list has the keyboard focus chooses it, and
@@ -138,6 +141,11 @@ type ListState struct {
 	// itself takes nothing and shows no place between the rows. Return nil
 	// for rows that do not drag. A list cannot both DragRows and Reorder.
 	DragRows func(rows []int) any
+	// DragLabel, with DragRows, names the rows dragged, as "report.pdf":
+	// while they are dragged within the window, the name follows the
+	// pointer in place of a copy of the row, which would cover the row
+	// they are dragged onto. Return "" for rows that keep the copy.
+	DragLabel func(rows []int) string
 	// DragSelect, with Selection, chooses rows as the pointer drags over
 	// them from the row it pressed: those from that row to the one under
 	// the pointer, as a Shift-click on it would, and with Cmd (Ctrl on
@@ -173,6 +181,17 @@ type ListState struct {
 	// cells in a color of their own, the rest of their rows in a lighter
 	// one, and every other row striped. Its zero value keeps the accent.
 	CellsStyle CellsStyle
+	// ChosenColor fills the rows chosen in place of the accent, and
+	// ChosenText colors what they hold in place of AccentText, as a quiet
+	// gray in a file tree beside an editor, where the accent would be
+	// loud: an Outline's arrows too. With ChosenColor and no ChosenText,
+	// the rows keep the theme's Text. ChosenColor stays in a window not
+	// drawn as active, where the accent fades (Theme.InactiveAccent), and
+	// while the list does not have the focus, where the accent goes gray
+	// (KeepAccent); ChosenText shows only on ChosenColor or the accent,
+	// not on that gray. Zero colors keep the theme's; a Table choosing
+	// cells paints its rows with CellsStyle.
+	ChosenColor, ChosenText Color
 	// Sort, when set, is the column a Table's rows are sorted by: a click
 	// on the header of a Sortable column sorts by it, ascending, and
 	// another reverses the order, which the header shows. Sort the rows as
@@ -197,6 +216,15 @@ type ListState struct {
 	// go, when the order or a width is new, and once a double click on
 	// an edge fits a column to its cells.
 	Columns TableLayout
+	// VirtualColumns makes a Table build, in each row, only the columns in
+	// view and a margin of half its width on both sides, as it builds only
+	// the rows in view: the others are blocks as wide as they are, so that
+	// the table scrolls as with all of them. It needs a Width for every
+	// column (or the user's), else the table builds them all. The headers
+	// are always built whole. The cell builder is not called for columns
+	// out of view, which sizing does not see either; assistive technology
+	// is told how many columns there are and the place of each cell.
+	VirtualColumns bool
 	// RoundRows rounds the corners of a Table's chosen and hovered rows at
 	// the theme's Radius, as a List's are, rather than leaving them square
 	// from edge to edge.
@@ -348,6 +376,18 @@ type ListState struct {
 	// tableCols are the columns of the Table choosing cells (CellSelect)
 	// in the order shown, in this frame.
 	tableCols []tableCol
+	// frozenN is how many columns of the Table are pinned, frozenW wide
+	// together, as the last frame built it.
+	frozenN int
+	frozenW float32
+	// focusCol is the ID of the column whose cell held the keyboard in
+	// the last frame, and focusColNext of the one that does in this, when
+	// focusColOn and focusColNextOn say there is one (an ID may be empty):
+	// a Table with VirtualColumns keeps it built, as a List keeps its
+	// focused row, so that the focus does not go as it scrolls out of
+	// view.
+	focusCol, focusColNext     string
+	focusColOn, focusColNextOn bool
 }
 
 // listRequest is where the app or the user asked the list to go: to row
@@ -471,7 +511,8 @@ func (s *ListState) coreFocusWithin(c *context) bool { return s.current(c).Focus
 // Emphasized reports whether the List, Table or Outline using s shows its
 // chosen rows and cells in the accent, with the accent's text color: while
 // it has the focus, or a menu or popover opened from it does, and always
-// with KeepAccent; otherwise they show in gray, with the text's own color.
+// with KeepAccent or a ChosenColor (which they show in, with ChosenText);
+// otherwise they show in gray, with the text's own color.
 // It has the same lifetime as Focused. Builders of cells, of an Outline's
 // items and of rows given to List as a function read it, with what tells
 // them they are chosen, for text of a color of its own to show on the
@@ -826,12 +867,13 @@ func (s *ListState) plan(e *node, n int) (a, first, last int) {
 }
 
 // emphasized reports whether the list shows its chosen rows in the
-// accent: with KeepAccent, or while the focus is in it or in an overlay
-// opened from it (focusOwned). It asks once a pass.
+// accent, or its ChosenColor, rather than in gray: with KeepAccent or a
+// ChosenColor, or while the focus is in it or in an overlay opened from it
+// (focusOwned). It asks once a pass.
 func (f *listFrame) emphasized() bool {
 	if f.emph == 0 {
 		f.emph = 1
-		if f.s.KeepAccent || f.owner.focusOwned() {
+		if f.s.KeepAccent || f.s.ChosenColor != Transparent || f.owner.focusOwned() {
 			f.emph = 2
 		}
 	}
@@ -912,6 +954,9 @@ func (f *listFrame) build(i int) *node {
 			w.Background(t.SurfacePressed)
 		} else {
 			w.Selected(on)
+			if on {
+				s.chosenColors(w, t)
+			}
 		}
 		switch r := t.Radius; {
 		case f.flat && !s.RoundRows:
@@ -971,12 +1016,30 @@ func (f *listFrame) buildLate(i int) *node {
 	return w
 }
 
+// chosenColors paints w, a row chosen, in ChosenColor and ChosenText where
+// they are set, over the accent Selected gave it.
+func (s *ListState) chosenColors(w *node, t *Theme) {
+	switch {
+	case s.ChosenText != Transparent:
+		w.TextColor(s.ChosenText)
+	case s.ChosenColor != Transparent:
+		w.TextColor(t.Text)
+	}
+	if s.ChosenColor != Transparent {
+		w.Background(s.ChosenColor)
+	}
+}
+
 func (f *listFrame) isHeader(i int) bool { return f.s.Header != nil && f.s.Header(i) }
 
 // cursor returns where the keys move the choice from, or nil when the list
 // does not choose rows: *Selected, or the row last chosen in a list
-// choosing several without it.
+// choosing several without it. A frame whose state has gone reports none:
+// the accessibility pass reads it after the list may already be unbuilt.
 func (s *ListState) cursor() *int {
+	if s == nil {
+		return nil
+	}
 	switch {
 	case s.Selected != nil:
 		return s.Selected
@@ -1002,7 +1065,11 @@ func (f *listFrame) dragValue(i int) any {
 	if f.s.DragRows != nil {
 		v = f.s.DragRows(rows)
 	}
-	return countedDrag{v, len(rows)}
+	label := ""
+	if f.s.DragRows != nil && v != nil && f.s.DragLabel != nil {
+		label = f.s.DragLabel(rows)
+	}
+	return countedDrag{value: v, n: len(rows), label: label}
 }
 
 // dragged returns the rows a drag from row i moves: those chosen when it
@@ -1028,8 +1095,7 @@ func (f *listFrame) reorder() {
 	if s.Reorder == nil {
 		return
 	}
-	e.flags |= flagValueDrop
-	e.st.accepts = func(v any) bool { d, ok := v.(*rowDrag); return ok && d.s == s }
+	e.takes(func(v any) bool { d, ok := v.(*rowDrag); return ok && d.s == s })
 	rt := f.c.rt
 	var d *rowDrag
 	dropped, y := false, rt.pointerY
@@ -1038,7 +1104,7 @@ func (f *listFrame) reorder() {
 		// Where the rows dropped, which the pointer may have left since,
 		// as when Windows moves it back to the mouse after a test's drag.
 		d, _ = e.st.droppedValue.(*rowDrag)
-		e.st.hasDropped, dropped, y = false, true, e.st.dropY
+		dropped, y = true, e.st.dropY
 	case rt.drag != nil && !rt.drag.canceled && rt.drag.over == e.id:
 		d, _ = rt.drag.value.(*rowDrag)
 	}
@@ -1047,7 +1113,8 @@ func (f *listFrame) reorder() {
 	}
 	x := rt.pointerX
 	if dropped {
-		x = e.st.dropX
+		// Only the list's own rows: other values are the app's Drop's.
+		e.st.hasDropped, x = false, e.st.dropX
 	}
 	_, y = e.st.local(x, y)
 	y += e.st.y
@@ -1171,7 +1238,7 @@ func (f *listFrame) toggle(i int) {
 // extend chooses the rows from the pivot to row i, as Shift does: on
 // macOS in place of those it last chose, elsewhere in place of all others
 // unless keep.
-func (f *listFrame) extend(i int, keep bool) { f.extendBy(i, keep, runtime.GOOS == "darwin") }
+func (f *listFrame) extend(i int, keep bool) { f.extendBy(i, keep, platform.MacKeys) }
 
 // extendBy is extend, choosing the rows from the pivot to row i in place
 // of those it last chose with span, else in place of all others unless
@@ -1258,7 +1325,8 @@ func (rt *engine) chooseRowAt(chain []uint64, x, y float32) {
 			continue
 		}
 		b, ok := s.valueBinding.(*listRowInput)
-		if !ok || b.f.s.Selection == nil || b.f.s.MenuKeepsSelection {
+		// A ListState reset since the frame leaves its rows no list.
+		if !ok || b.f.s == nil || b.f.s.Selection == nil || b.f.s.MenuKeepsSelection {
 			return
 		}
 		p := &b.f.s.menuPick
@@ -1415,7 +1483,7 @@ func (f *listFrame) page(d int) int {
 // navigate moves the choice with the keys, past headers.
 func (f *listFrame) navigate() {
 	o, n, sel, s := f.owner, f.n, f.s.cursor(), f.s
-	multi, mac := s.Selection != nil, runtime.GOOS == "darwin"
+	multi, mac := s.Selection != nil, platform.MacKeys
 	if s.Label != nil {
 		o.flags |= flagTypeSelect
 	}
@@ -1449,7 +1517,8 @@ func (f *listFrame) navigate() {
 	in := *sel >= 0 && *sel < n
 	// Enter on macOS, as in Finder, and F2 elsewhere edit the text of the
 	// row chosen in place (EditableText), where it has one.
-	enter := o.Shortcut(0, KeyEnter)
+	// A button in a row clicks on it rather than submitting the row.
+	enter := o.yieldingShortcut(0, KeyEnter)
 	edit := s.editables && (o.Shortcut(0, KeyF2) || mac && enter)
 	switch {
 	case edit && in && !f.isHeader(*sel):
@@ -1461,7 +1530,9 @@ func (f *listFrame) navigate() {
 	to := -1
 	switch key {
 	case KeyDown:
-		to = f.step(max(*sel, -1), 1)
+		if to = f.step(*sel, 1); !in {
+			to = f.step(-1, 1)
+		}
 	case KeyUp:
 		if to = f.step(*sel, -1); !in {
 			to = f.step(-1, 1)
@@ -1512,10 +1583,15 @@ func (f *listFrame) typed(text string) int {
 	if text == "" {
 		return -1
 	}
-	from := max(cur, 0)
+	// From the first row when the one chosen is gone, as the app took
+	// rows out from under it.
+	in, from := cur >= 0 && cur < n, 0
+	if in {
+		from = cur
+	}
 	if strings.Count(text, text[:1]) == len(text) {
 		text = text[:1]
-		if cur >= 0 {
+		if in {
 			from = cur + 1
 		}
 	}

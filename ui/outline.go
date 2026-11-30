@@ -1,9 +1,10 @@
 package ui
 
 import (
-	"runtime"
 	"slices"
 	"time"
+
+	"github.com/egoist/mygo/internal/platform"
 )
 
 // OutlineState is the state of an Outline or an OutlineTable: its rows, as
@@ -360,19 +361,25 @@ func (s *OutlineState[K]) keys(owner *node, children func(K) []K) {
 // macOS, Shift elsewhere, as in GTK, where Alt and the arrows go back and
 // forward.
 var allMod = func() Modifiers {
-	if runtime.GOOS == "darwin" {
+	if platform.MacKeys {
 		return Alt
 	}
 	return Shift
 }()
 
 // arrowColor is the color of the arrow of an item of a tree: muted, or
-// the accent's text on the item chosen in the accent (emphasized); a list
-// without the focus shows its chosen rows in gray, on which the muted
+// the text's on the item chosen, the accent's (AccentText) unless the
+// list chose another (ListState.ChosenText); a list without the focus
+// shows its chosen rows in gray (emphasized false), on which the muted
 // arrow shows.
 func arrowColor(t *Theme, item *node, emphasized bool) Color {
-	if item != nil && item.checked == 2 && emphasized {
-		return t.AccentText
+	if item != nil && item.checked == 2 {
+		if item.ts.set&setColor != 0 {
+			return item.ts.color
+		}
+		if emphasized {
+			return t.AccentText
+		}
 	}
 	return t.TextMuted
 }
