@@ -200,6 +200,11 @@ func hdiutilAttach(args ...string) (string, error) {
 	cmd.Stderr = &errOut
 	out, err := cmd.Output()
 	if err != nil {
+		// A disk it attached with no volume mounted is detached, so that
+		// none is left behind and a retry starts as the first did.
+		if disk, derr := attachedDisk(string(out)); derr == nil {
+			_ = exec.Command("hdiutil", "detach", "-force", disk).Run()
+		}
 		return "", fmt.Errorf("hdiutil attach %s: %v\n%s", strings.Join(args, " "), err, strings.TrimSpace(errOut.String()))
 	}
 	disk, err := attachedDisk(string(out))
