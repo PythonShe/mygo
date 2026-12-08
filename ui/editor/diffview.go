@@ -396,7 +396,8 @@ func (d *DiffState) DraggingLines() bool {
 }
 
 // SetSelectedLines selects lines, as clicking their numbers does; ok
-// false clears the selection.
+// false clears the selection. It does not call OnLineSelection, which
+// reports the user's changes, not the app's own.
 func (d *DiffState) SetSelectedLines(r DiffLineRange, ok bool) {
 	defer d.update()
 	if r.End < r.Start {
