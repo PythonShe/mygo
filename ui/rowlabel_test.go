@@ -72,3 +72,44 @@ func TestRowLabelKeepsTheRowsOwnLabel(t *testing.T) {
 		t.Errorf("type-ahead chose %q, not b.go", chosen.Peek())
 	}
 }
+
+// A Tree's and an OutlineTable's rows are named as a List's: the name
+// follows what RowLabel reads, and a row's own Label wins.
+func TestTreeRowLabel(t *testing.T) {
+	kids := func(s string) []string {
+		if s == "src" {
+			return []string{"a.go"}
+		}
+		return nil
+	}
+	for _, outline := range []bool{false, true} {
+		status := NewSignal("pending")
+		label := func(s string) string { return s + ", " + status.Get() }
+		tt := NewTester(func() {
+			if outline {
+				OutlineTable([]string{"src", "b.go"}, func(s string) string { return s }, kids, []TableColumn{{Title: "Name"}}, func(s string, col int) {
+					Text(s)
+				}).Expanded(NewSet("src")).RowLabel(label).Style(style.Grow(1))
+				return
+			}
+			Tree([]string{"src", "b.go"}, func(s string) string { return s }, kids, func(s string, r TreeRow) {
+				Text(s)
+				if s == "b.go" {
+					r.Element().Label(func() string { return "own " + status.Get() })
+				}
+			}).Expanded(NewSet("src")).RowLabel(label).Style(style.Grow(1))
+		}, 400, 300)
+		tt.Frame()
+		if _, ok := tt.AccessNamed("own pending"); !outline && !ok {
+			t.Error("as made, a tree row lost its own Label")
+		}
+		status.Set("modified")
+		tt.Frame()
+		if _, ok := tt.AccessNamed("a.go, modified"); !ok {
+			t.Errorf("outline %v: the row's name did not follow its signal", outline)
+		}
+		if _, ok := tt.AccessNamed("own modified"); !outline && !ok {
+			t.Error("a tree row lost its own Label")
+		}
+	}
+}
