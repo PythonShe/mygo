@@ -1,0 +1,44 @@
+package ui
+
+import (
+	"slices"
+	"testing"
+
+	"github.com/egoist/mygo/style"
+)
+
+// A row the row function names with Label keeps that name, as it is made,
+// as what it reads changes and as the row is placed again, while
+// RowLabel's names still serve type-ahead.
+func TestRowLabelKeepsTheRowsOwnLabel(t *testing.T) {
+	status := NewSignal("pending")
+	items := NewSignalFunc([]string{"a.go", "b.go"}, slices.Equal[[]string])
+	chosen := NewSignal("")
+	tt := NewTester(func() {
+		List(items, func(s string) string { return s }, func(s string, r ListRow) {
+			Text(s)
+			r.Element().Label(func() string { return s + ", " + status.Get() })
+		}).Select(chosen).RowLabel(func(s string) string { return s }).
+			Label("files").Style(style.Grow(1))
+	}, 400, 300)
+	tt.Frame()
+	if _, ok := tt.AccessNamed("a.go, pending"); !ok {
+		t.Error("as made, the row lost its own Label")
+	}
+	status.Set("modified")
+	tt.Frame()
+	if _, ok := tt.AccessNamed("a.go, modified"); !ok {
+		t.Error("its signal changed, the row lost its own Label")
+	}
+	items.Set([]string{"new.go", "a.go", "b.go"}) // a.go placed again, at row 1
+	tt.Frame()
+	if _, ok := tt.AccessNamed("a.go, modified"); !ok {
+		t.Error("placed again, the row lost its own Label")
+	}
+	tt.Click("a.go, modified")
+	tt.Key(0, KeyB)
+	tt.Frame()
+	if chosen.Peek() != "b.go" {
+		t.Errorf("type-ahead chose %q, not b.go", chosen.Peek())
+	}
+}

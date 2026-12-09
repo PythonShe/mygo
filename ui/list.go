@@ -243,7 +243,8 @@ func newList[T any, K comparable](c *Context, key func(T) K, style, rowStyle sty
 	v.placed = func(r *vrow[T, K]) {
 		x := c.e.x(r.node)
 		x.posInSet, x.setSize = r.i+1, v.n
-		if l.label != nil {
+		if l.label != nil && x.labelBy == 0 {
+			// A row the app named with Label keeps that name.
 			x.label = l.label(r.item)
 		}
 		c.e.mark(r.node, dirtyAccess)
