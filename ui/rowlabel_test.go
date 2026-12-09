@@ -7,6 +7,36 @@ import (
 	"github.com/egoist/mygo/style"
 )
 
+// A row's RowLabel name follows the signals its function reads, as a
+// Label given a function does, in a List and in a Table's rows.
+func TestRowLabelFollowsWhatItReads(t *testing.T) {
+	for _, table := range []bool{false, true} {
+		status := NewSignal("pending")
+		label := func(s string) string { return s + ", " + status.Get() }
+		tt := NewTester(func() {
+			if table {
+				Table([]string{"a.go", "b.go"}, func(s string) string { return s }, []TableColumn{{Title: "Name"}}, func(s string, col int) {
+					Text(s)
+				}).RowLabel(label).Style(style.Grow(1))
+				return
+			}
+			List([]string{"a.go", "b.go"}, func(s string) string { return s }, func(s string, r ListRow) {
+				Text(s)
+			}).RowLabel(label).Style(style.Grow(1))
+		}, 400, 300)
+		tt.Frame()
+		if _, ok := tt.AccessNamed("a.go, pending"); !ok {
+			t.Fatalf("table %v: the row is not named as made", table)
+		}
+		status.Set("modified")
+		tt.Frame()
+		if _, ok := tt.AccessNamed("a.go, modified"); !ok {
+			_, stale := tt.AccessNamed("a.go, pending")
+			t.Errorf("table %v: the row's name did not follow its signal; still the first: %v", table, stale)
+		}
+	}
+}
+
 // A row the row function names with Label keeps that name, as it is made,
 // as what it reads changes and as the row is placed again, while
 // RowLabel's names still serve type-ahead.
