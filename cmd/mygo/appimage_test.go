@@ -16,6 +16,7 @@ import (
 
 	"github.com/egoist/mygo/internal/squashfs/squashfstest"
 	"github.com/egoist/mygo/internal/update"
+	"github.com/egoist/mygo/internal/update/pq"
 )
 
 // The AppImage is the runtime followed by an image of the app's directory
@@ -31,6 +32,12 @@ func TestAppImage(t *testing.T) {
 	appImageRuntimeFile = func(arch string) (string, error) { archs = append(archs, arch); return rt, nil }
 
 	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module note-pad\n\ngo "+goVersion()+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "main.go"), []byte("package main\nfunc main() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	f, err := os.Create(filepath.Join(root, "icon.png"))
 	if err != nil {
 		t.Fatal(err)
@@ -42,8 +49,13 @@ func TestAppImage(t *testing.T) {
 	}
 	pub, priv, _ := ed25519.GenerateKey(nil)
 	t.Setenv("MYGO_UPDATER_PRIVATE_KEY", base64.StdEncoding.EncodeToString(priv))
-	config := `{"name": "Note Pad", "version": "1.2.0", "icon": "icon.png", "linux": {"formats": ["appimage"]},
-		"updates": {"publicKey": "` + base64.StdEncoding.EncodeToString(pub) + `", "url": "https://example.com/updates"}}`
+	pqPub, pqPriv, err := pq.GenerateKey("ml-dsa-65")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MYGO_UPDATER_PRIVATE_KEY_ML_DSA_65", pqPriv)
+	config := `{"name": "Note Pad", "identifier": "com.example.notepad", "version": "1.2.0", "icon": "icon.png", "linux": {"formats": ["appimage"]},
+		"updates": {"publicKey": "` + base64.StdEncoding.EncodeToString(pub) + `", "publicKeys": {"ml-dsa-65": "` + pqPub + `"}, "url": "https://example.com/updates"}}`
 	if err := os.WriteFile(filepath.Join(root, jsonConfig), []byte(config), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -75,12 +87,6 @@ func TestAppImage(t *testing.T) {
 		t.Fatalf("wrote %q with the runtimes of %q, want %q", names, archs, want)
 	}
 
-	// Windows has no executable bit: a stage there has no executables, as
-	// the archive and the DEB built there have none.
-	exe := os.FileMode(0o755)
-	if runtime.GOOS == "windows" {
-		exe = 0o644
-	}
 	path := filepath.Join(stage, name)
 	info, err := os.Stat(path)
 	if err != nil || runtime.GOOS != "windows" && info.Mode().Perm() != 0o755 {
@@ -99,7 +105,7 @@ func TestAppImage(t *testing.T) {
 		}
 		return e.Data
 	}
-	if file("note-pad", exe) != "the app" || file("resources/fonts/a.ttf", 0o644) != "font" {
+	if file("note-pad", 0o755) != "the app" || file("resources/fonts/a.ttf", 0o644) != "font" {
 		t.Error("the app's files differ")
 	}
 	if d := file("note-pad.desktop", 0o644); !strings.Contains(d, "Exec=note-pad") || !strings.Contains(d, "Icon=note-pad") {
@@ -121,7 +127,15 @@ func TestAppImage(t *testing.T) {
 		t.Fatal(err)
 	}
 	sum := sha256.Sum256(b)
-	if m.AppImage == nil || m.AppImage.URL != "https://example.com/updates/"+name || m.AppImage.Size != int64(len(b)) || update.Verify(pub, sum[:], m.AppImage.Signature) != nil {
+	imgFile := update.File{App: c.Identifier, Kind: "appimage", Target: "linux-amd64", Version: c.Version}
+	pqKeys, err := pq.ParseKeys(pq.FormatKeys(c.Updates.PublicKeys))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.AppImage == nil || m.AppImage.URL != "https://example.com/updates/"+name || m.AppImage.Size != int64(len(b)) ||
+		update.Verify(pub, sum[:], m.AppImage.Signature) != nil ||
+		update.VerifyFile(pub, imgFile, sum[:], m.AppImage.Signature2) != nil ||
+		pq.VerifyFile(pqKeys, imgFile, sum[:], m.AppImage.Signatures) != nil {
 		t.Errorf("the manifest's AppImage: %+v", m.AppImage)
 	}
 

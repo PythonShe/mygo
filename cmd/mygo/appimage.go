@@ -86,7 +86,7 @@ func writeAppImage(c *Config, stage, name, goarch string, app []string) (string,
 		return "", err
 	}
 	for _, entry := range app {
-		if err := addTree(img, stage, entry); err != nil {
+		if err := addTree(img, stage, entry, name); err != nil {
 			return "", err
 		}
 	}
@@ -118,7 +118,9 @@ func writeAppImage(c *Config, stage, name, goarch string, app []string) (string,
 }
 
 // addTree adds the entry of stage at rel, and what is under it, to img.
-func addTree(img *squashfs.Writer, stage, rel string) error {
+// exe is the name of the app's executable, which gets mode 0755 even when
+// built on Windows, whose files have no executable bit.
+func addTree(img *squashfs.Writer, stage, rel, exe string) error {
 	return filepath.WalkDir(filepath.Join(stage, rel), func(p string, d os.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -139,10 +141,7 @@ func addTree(img *squashfs.Writer, stage, rel string) error {
 			}
 			return img.Symlink(filepath.ToSlash(link), name)
 		}
-		mode := os.FileMode(0o644)
-		if info.Mode()&0o111 != 0 {
-			mode = 0o755
-		}
+		mode := os.FileMode(linuxPackageMode(r, exe, info.Mode()))
 		src, err := os.Open(p)
 		if err != nil {
 			return err
